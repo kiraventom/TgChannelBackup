@@ -1,4 +1,4 @@
-# App for backing up Telegram channels
+# TgChannelBackup
 
 ### Features
 - Saves all posts: text, photos, media
