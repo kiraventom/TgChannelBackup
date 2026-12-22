@@ -45,13 +45,15 @@ public class TelegramService : IAsyncDisposable
 
     public async Task DownloadFile(MessageMediaPhoto photo, string path)
     {
-        await using var fs = File.OpenWrite(path);
+        // FileMode.Create truncates an existing file (e.g. a stale .part after a crash),
+        // unlike File.OpenWrite which overwrites in place and leaves the tail behind.
+        await using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         await _client.DownloadFileAsync((Photo)photo.photo, fs);
     }
 
     public async Task DownloadFile(MessageMediaDocument document, string path)
     {
-        await using var fs = File.OpenWrite(path);
+        await using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         await _client.DownloadFileAsync((Document)document.document, fs);
     }
     

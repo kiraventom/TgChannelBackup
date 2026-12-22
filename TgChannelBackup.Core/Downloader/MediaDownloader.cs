@@ -43,54 +43,81 @@ public abstract class MediaDownloader<T> where T : MessageMedia
         var filePath = Path.Combine(postPath, GetFileName(media));
         bool fileExists = File.Exists(filePath);
 
-        var tempPath = Path.GetTempFileName();
-        await DownloadMedia(media, tempPath);
+        // In dry-run nothing may be written to the target directory (it may not even exist),
+        // so download into the system temp directory. Otherwise download next to the target
+        // file: MessageProcessor has already created postPath, so the final rename stays
+        // within one filesystem and is atomic.
+        var downloadPath = _downloadOptions.DryRun
+            ? Path.Combine(Path.GetTempPath(), $"tgbackup_{Guid.NewGuid():N}.tmp")
+            : filePath + ".part";
 
-        var newHash = GetMD5(tempPath);
-
-        bool writeFile = true;
-        bool hashMismatch = false;
-        if (fileExists)
+        bool movedToTarget = false;
+        try
         {
-            writeFile = false;
+            await DownloadMedia(media, downloadPath);
 
-            var existingHash = GetMD5(filePath); // TODO Database
-            hashMismatch = !newHash.Equals(existingHash, StringComparison.OrdinalIgnoreCase);
-            if (hashMismatch)
-            {
-                _logger.LogWarning("File {path} hash mismatch, {existingHash} != {newHash}", filePath, existingHash, newHash);
-                if (_downloadOptions.Reconcile)
-                    writeFile = true;
-            }
-            else
-            {
-                _logger.LogInformation("Hashes match at '{path}'", filePath);
-            }
-        }
+            var newHash = GetMD5(downloadPath);
 
-        if (_downloadOptions.DryRun)
-            writeFile = false;
-
-        if (writeFile)
-        {
+            bool writeFile = true;
+            bool hashMismatch = false;
             if (fileExists)
-                File.Delete(filePath);
+            {
+                writeFile = false;
 
-            File.Copy(tempPath, filePath);
-            _logger.LogInformation("Write file at '{path}'", filePath);
+                var existingHash = GetMD5(filePath); // TODO Database
+                hashMismatch = !newHash.Equals(existingHash, StringComparison.OrdinalIgnoreCase);
+                if (hashMismatch)
+                {
+                    _logger.LogWarning("File {path} hash mismatch, {existingHash} != {newHash}", filePath, existingHash, newHash);
+                    if (_downloadOptions.Reconcile)
+                        writeFile = true;
+                }
+                else
+                {
+                    _logger.LogInformation("Hashes match at '{path}'", filePath);
+                }
+            }
+
+            if (_downloadOptions.DryRun)
+                writeFile = false;
+
+            if (writeFile)
+            {
+                // Move (rename) from the .part file; overwrites an outdated file atomically
+                // instead of delete + copy.
+                File.Move(downloadPath, filePath, overwrite: true);
+                movedToTarget = true;
+                _logger.LogInformation("Write file at '{path}'", filePath);
+            }
+
+            return new DownloadResult()
+            {
+                Success = true,
+                FileId = GetFileId(media),
+                Path = filePath,
+                Hash = newHash,
+                Write = writeFile,
+                HashMismatch = hashMismatch
+            };
         }
-
-        File.Delete(tempPath);
-
-        return new DownloadResult()
+        finally
         {
-            Success = true,
-            FileId = GetFileId(media),
-            Path = filePath,
-            Hash = newHash,
-            Write = writeFile,
-            HashMismatch = hashMismatch
-        };
+            if (!movedToTarget)
+                TryDeleteFile(downloadPath);
+        }
+    }
+
+    private void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to delete temporary file '{path}'", path);
+        }
     }
 
     protected static string GetMD5(string filePath)
