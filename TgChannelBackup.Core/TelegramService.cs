@@ -63,6 +63,13 @@ public class TelegramService : IAsyncDisposable
         return inputPeerChannel;
     }
 
+    public async Task<string> GetChannelUsername(long channelId)
+    {
+        var chats = await _client.Messages_GetAllChats();
+        var channel = chats.chats[channelId] as TL.Channel;
+        return channel?.MainUsername;
+    }
+
     public async IAsyncEnumerable<MessageBase> ScrollHistory(InputPeerChannel channel, int start)
     {
         int offset = start != 0 ? start : await GetFirstMessageId(channel);
