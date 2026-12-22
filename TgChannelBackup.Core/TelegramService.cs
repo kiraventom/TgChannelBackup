@@ -8,6 +8,8 @@ public class TelegramService : IAsyncDisposable
 {
     private readonly Client _client;
     private readonly ILogger<TelegramService> _logger;
+    private readonly Dictionary<long, TL.Channel> _channels = new();
+    private Dictionary<long, TL.ChatBase> _allChats;   // lazy cache, null until loaded
 
     public TelegramService(ILogger<TelegramService> logger)
     {
@@ -45,52 +47,90 @@ public class TelegramService : IAsyncDisposable
 
     public async Task DownloadFile(MessageMediaPhoto photo, string path)
     {
-        await using var fs = File.OpenWrite(path);
+        // FileMode.Create truncates an existing file (e.g. a stale .part after a crash),
+        // unlike File.OpenWrite which overwrites in place and leaves the tail behind.
+        await using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         await _client.DownloadFileAsync((Photo)photo.photo, fs);
     }
 
     public async Task DownloadFile(MessageMediaDocument document, string path)
     {
-        await using var fs = File.OpenWrite(path);
+        await using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         await _client.DownloadFileAsync((Document)document.document, fs);
     }
     
     public async Task<InputPeerChannel> GetChannelById(long channelId)
     {
-        var chats = await _client.Messages_GetAllChats();
-        var channel = chats.chats[channelId] as TL.Channel;
-        var inputPeerChannel = (InputPeerChannel)channel.ToInputPeer();
-        return inputPeerChannel;
+        var channel = await GetChannel(channelId);
+        return (InputPeerChannel)channel.ToInputPeer();
     }
 
     public async Task<string> GetChannelUsername(long channelId)
     {
-        var chats = await _client.Messages_GetAllChats();
-        var channel = chats.chats[channelId] as TL.Channel;
+        var channel = await GetChannel(channelId);
         return channel?.MainUsername;
+    }
+
+    // Resolves a single channel by id (one RPC) and caches it for the lifetime of this instance,
+    // instead of fetching the whole dialog list of the account on every call.
+    // InputChannel carries access_hash = 0, which Telegram may reject with CHANNEL_INVALID
+    // (WTelegramClient does not resolve access hashes automatically), so fall back to the
+    // cached dialog list of the account once per process.
+    private async Task<TL.Channel> GetChannel(long channelId)
+    {
+        if (_channels.TryGetValue(channelId, out var cached))
+            return cached;
+
+        TL.Channel channel = null;
+        try
+        {
+            var chats = await _client.Channels_GetChannels(new[] { new InputChannel(channelId, 0) });
+            if (chats.chats.TryGetValue(channelId, out var chat) && chat is TL.Channel found)
+                channel = found;
+        }
+        catch (TL.RpcException ex)
+        {
+            _logger.LogWarning(ex, "Channels_GetChannels failed for channel {channelId}, falling back to GetAllChats", channelId);
+        }
+
+        if (channel is null)
+        {
+            _allChats ??= (await _client.Messages_GetAllChats()).chats;
+            if (_allChats.TryGetValue(channelId, out var chat) && chat is TL.Channel fallback)
+                channel = fallback;
+        }
+
+        if (channel is null)
+            throw new KeyNotFoundException($"Channel {channelId} was not found among the channels available to the logged in account");
+
+        _channels[channelId] = channel;
+        return channel;
     }
 
     public async IAsyncEnumerable<MessageBase> ScrollHistory(InputPeerChannel channel, int start)
     {
-        int offset = start != 0 ? start : await GetFirstMessageId(channel);
+        // `start` is the exclusive upper bound: we walk history downwards, yielding messages
+        // with id < start. start == 0 means "from the newest message".
+        int offset = (int)start;
 
         const int limit = 100;
         while (true)
         {
-            var history = await _client.Messages_GetHistory(
-                    channel,
-                    offset_id: offset,
-                    add_offset: -limit,
-                    limit: limit);
+            var history = await _client.Messages_GetHistory(channel, offset_id: offset, limit: limit);
+            if (history.Messages.Length == 0)
+                break;
 
             foreach (var message in history.Messages.OrderBy(m => m.ID))
                 yield return message;
 
-            if (history.Messages.Length <= 1)
-                break;
-
-            offset = history.Messages.Max(m => m.ID);
+            offset = history.Messages.Min(m => m.ID);
         }
+    }
+
+    public async Task<Message> GetMessagesById(InputPeerChannel peer, int id)
+    {
+        var messages = await _client.GetMessages(peer, id);
+        return messages.Messages.OfType<Message>().FirstOrDefault(m => m.ID == id);
     }
 
     public async Task<InputPeerChannel> GetCommentsGroup(InputPeerChannel channel)
@@ -102,25 +142,5 @@ public class TelegramService : IAsyncDisposable
 
         var groupChat = fullChannel.chats[key];
         return (InputPeerChannel)groupChat.ToInputPeer();
-    }
-
-    private async Task<int> GetFirstMessageId(InputPeerChannel channel)
-    {
-        var history = await _client.Messages_GetHistory(channel);
-        if (history.Messages.Length == 0)
-            return 0; // channel is empty
-
-        const int count = 100;
-        for (int i = 1; ; i += count)
-        {
-            var ids = Enumerable.Range(i, count);
-            var messages = await _client.GetMessages(channel, i);
-            if (messages.Messages.Length != 0)
-            {
-                var minId = messages.Messages.Min(m => m.ID);
-                _logger.LogInformation("First message ID found: {id}", minId);
-                return minId;
-            }
-        }
     }
 }

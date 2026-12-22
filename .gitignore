@@ -6,4 +6,5 @@ obj
 *.user
 *~
 .env
+*.session
 .vimspector.json
