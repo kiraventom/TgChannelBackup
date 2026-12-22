@@ -9,6 +9,7 @@ public class TelegramService : IAsyncDisposable
     private readonly Client _client;
     private readonly ILogger<TelegramService> _logger;
     private readonly Dictionary<long, TL.Channel> _channels = new();
+    private Dictionary<long, TL.ChatBase> _allChats;   // lazy cache, null until loaded
 
     public TelegramService(ILogger<TelegramService> logger)
     {
@@ -72,19 +73,38 @@ public class TelegramService : IAsyncDisposable
 
     // Resolves a single channel by id (one RPC) and caches it for the lifetime of this instance,
     // instead of fetching the whole dialog list of the account on every call.
+    // InputChannel carries access_hash = 0, which Telegram may reject with CHANNEL_INVALID
+    // (WTelegramClient does not resolve access hashes automatically), so fall back to the
+    // cached dialog list of the account once per process.
     private async Task<TL.Channel> GetChannel(long channelId)
     {
         if (_channels.TryGetValue(channelId, out var cached))
             return cached;
 
-        var chats = await _client.Channels_GetChannels(new[] { new InputChannel(channelId, 0) });
-        if (chats.chats.TryGetValue(channelId, out var chat) && chat is TL.Channel channel)
+        TL.Channel channel = null;
+        try
         {
-            _channels[channelId] = channel;
-            return channel;
+            var chats = await _client.Channels_GetChannels(new[] { new InputChannel(channelId, 0) });
+            if (chats.chats.TryGetValue(channelId, out var chat) && chat is TL.Channel found)
+                channel = found;
+        }
+        catch (TL.RpcException ex)
+        {
+            _logger.LogWarning(ex, "Channels_GetChannels failed for channel {channelId}, falling back to GetAllChats", channelId);
         }
 
-        throw new KeyNotFoundException($"Channel {channelId} was not found among the channels available to the logged in account");
+        if (channel is null)
+        {
+            _allChats ??= (await _client.Messages_GetAllChats()).chats;
+            if (_allChats.TryGetValue(channelId, out var chat) && chat is TL.Channel fallback)
+                channel = fallback;
+        }
+
+        if (channel is null)
+            throw new KeyNotFoundException($"Channel {channelId} was not found among the channels available to the logged in account");
+
+        _channels[channelId] = channel;
+        return channel;
     }
 
     public async IAsyncEnumerable<MessageBase> ScrollHistory(InputPeerChannel channel, int start)
