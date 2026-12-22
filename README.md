@@ -10,7 +10,7 @@
 - Supports dry-run, reconcile of saved backup, custom post offset
 
 ### Requirements
-.NET 9 or higher
+.NET 10 or higher
 
 ### Build
 1. Clone the repo: `git clone https://github.com/kiraventom/TgChannelBackup`
@@ -32,12 +32,14 @@
     - On the first login, TgChannelBackup will ask for 5-digit code Telegram sends to your other device.
 5. The application will start the backup: first the channel posts, then the discussion group.
     - The process can be interrupted with Ctrl+C. TgChannelBackup will pick up from where it has stopped.
+    - Posts and comments that could not be archived (after retries) are kept in a pending retry queue in the database and are retried on the next run.
     - After completing the backup TgChannelBackup will close itself.
+    - Exit code: `0` — backup finished without errors, `2` — some posts/comments failed and were left in the pending retry queue, `1` — invalid command line arguments.
 
 ### Generated files
 TgChannelBackup stores its database and logs at `~/.local/share/TgChannelBackup` on Linux and at `%APPDATA%/TgChannelBackup` on Windows. 
 
-Database contains the id of last saved post/comment for each channel.
+Database contains the id of last saved post/comment for each channel and the pending retry queue.
 
 ### Bugs
 There are some, for sure.

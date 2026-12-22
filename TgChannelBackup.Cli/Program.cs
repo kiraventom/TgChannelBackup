@@ -11,6 +11,8 @@ namespace TgChannelBackup.Cli;
 public static class Program
 {
     private const string APP_NAME = "TgChannelBackup";
+    private const int EXIT_SUCCESS = 0;
+    private const int EXIT_ERRORS = 2;
 
     public static async Task<int> Main(string[] args)
     {
@@ -27,7 +29,13 @@ public static class Program
         var loggerConfig = new LoggerConfiguration()
             .MinimumLevel.Debug()
             .WriteTo.Console(restrictedToMinimumLevel: LogEventLevel.Information)
-            .WriteTo.File(Path.Combine(logsDir, "backup-.log"), rollingInterval: RollingInterval.Day);
+            .WriteTo.File(
+                Path.Combine(logsDir, "backup-.log"),
+                restrictedToMinimumLevel: LogEventLevel.Information,
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 14,
+                fileSizeLimitBytes: 50_000_000,
+                rollOnFileSizeLimit: true);
 
         var logger = loggerConfig.CreateLogger();
 
@@ -47,6 +55,7 @@ public static class Program
             .AddSerilog(logger)
             .AddSingleton<IRunOptions>(runOptions)
             .AddSingleton<IDownloadOptions>(runOptions)
+            .AddSingleton<BackupRunStats>()
             .AddSingleton<BackupDb>(c => new BackupDb(backupPath))
             .AddSingleton<TelegramService>()
             .AddSingleton<PhotoDownloader>()
@@ -54,9 +63,16 @@ public static class Program
             .AddSingleton<MessageProcessor>()
             .AddHostedService<BackupWorker>();
 
-        await builder.Build().RunAsync();
+        using var host = builder.Build();
 
-        return 0;
+        await host.RunAsync();
+
+        var stats = host.Services.GetRequiredService<BackupRunStats>();
+        logger.Information(
+            "Backup finished: {processed} processed, {written} written, {mismatches} hash mismatches, {errors} errors, {retried} recovered after retry, {pending} pending retries checked, {pendingRecovered} pending retries recovered",
+            stats.Processed, stats.Written, stats.Mismatches, stats.Errors, stats.RetriedSuccess, stats.PendingRetries, stats.PendingRecovered);
+
+        return stats.Errors > 0 ? EXIT_ERRORS : EXIT_SUCCESS;
     }
 
     private static string GetProjectDirPath()
@@ -90,11 +106,6 @@ public static class Program
             Description = "Continue from specific message ID"
         };
 
-        var idFile = new Option<string>("--file", "-f")
-        {
-            Description = "TODO"
-        }.AcceptLegalFileNamesOnly();
-
         var dryRun = new Option<bool>("--dry", "-d")
         {
             Description = "Do everything exactly the same except writing files"
@@ -107,7 +118,7 @@ public static class Program
 
         var rootCommand = new RootCommand()
         {
-            channel, target, start, idFile, dryRun, reconcile
+            channel, target, start, dryRun, reconcile
         };
 
         var parseResult = rootCommand.Parse(args);
@@ -120,7 +131,6 @@ public static class Program
         var channelValue = parseResult.GetRequiredValue(channel);
         var targetValue = parseResult.GetValue(target);
         var startValue = parseResult.GetValue(start);
-        var idFileValue = parseResult.GetValue(idFile);
         var dryRunValue = parseResult.GetValue(dryRun);
         var reconcileValue = parseResult.GetValue(reconcile);
 
@@ -132,7 +142,6 @@ public static class Program
             ChannelId = channelValue, 
             TargetDir = targetValue, 
             StartId = startValue, 
-            IdFile = idFileValue, 
             DryRun = dryRunValue,
             Reconcile = reconcileValue
         };

@@ -93,6 +93,12 @@ public class TelegramService : IAsyncDisposable
         }
     }
 
+    public async Task<Message> GetMessagesById(InputPeerChannel peer, int id)
+    {
+        var messages = await _client.GetMessages(peer, id);
+        return messages.Messages.OfType<Message>().FirstOrDefault(m => m.ID == id);
+    }
+
     public async Task<InputPeerChannel> GetCommentsGroup(InputPeerChannel channel)
     {
         var fullChannel = await _client.GetFullChat(channel);
