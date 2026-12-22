@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Repository is self-contained (no external TgChannelLib), so the solution
+      # TgChannelBackup.sln (Cli + Core + tests) builds with no extra checkouts.
+      # Warnings are errors so NU1903 and any new warning fail CI.
+      - name: Build
+        run: dotnet build --no-incremental -p:TreatWarningsAsErrors=true
+
+      - name: Test
+        run: dotnet test --no-build
